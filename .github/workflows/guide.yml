@@ -1,0 +1,27 @@
+name: guide
+on:
+  schedule:
+    - cron: '37 6,12 * * *' # the sources are renewed at about 05:40 UTC; the second run is for a day when the first one failed
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+  actions: write
+concurrency: guide
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: gh release download latest -p guide.db.gz -O last.db.gz || echo "no last file yet"
+      - run: python3 build.py guide.db.gz last.db.gz
+      - run: |
+          gh release view latest > /dev/null 2>&1 || gh release create latest --title "TV guide" --notes "Rebuilt every day."
+          gh release upload latest guide.db.gz --clobber
+      - run: gh workflow enable guide.yml # GitHub stops the schedule of a project without commits after 60 days
+        if: always()
