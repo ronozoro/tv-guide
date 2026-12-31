@@ -188,7 +188,8 @@ def live(shows, games):
     for g in games:
         for k in range((g.start - 90) // 30, (g.start + 20) // 30 + 1): slots[k].append(g)
     for id, s, l, t, a, new in shows:
-        said = t[:4].lower() == 'live' and t[4:5] in (' ', ':'); near = slots.get(s // 30, ()) if l >= 60 else ()
+        # "Live: SportsCenter" is live, "Live with Kelly and Mark" is called that
+        said = bool(re.match('live:', t, re.I) or t[:5].lower() == 'live ' and SPORT.match(t)); near = slots.get(s // 30, ()) if l >= 60 else ()
         if near:
             first, all = fold(t + ' ' + a.split(' · ')[0]), fold(t + ' ' + a); loose = said and SPORT.match(t)
             g = next((g for g in near if g.start - 90 <= s <= g.start + 20 and s + l > g.start + 45 and (g.on(first) or loose and (g.on(all) or g.venue in all))), None)
@@ -352,6 +353,7 @@ def check():
                       ('B', now + 570, 180, 'Miami vs Dallas', '2026', 0), ('B', now + 400, 150, 'Miami vs Dallas', '2026', 0)], games)
     assert [(o[3], o[4], o[5]) for o in out] == [('New York Knicks at Utah Jazz', 'NBA · From Delta Center in Salt Lake City.', 2), ('NBA Basketball', 'From Delta Center in Salt Lake City.', 1), ('Miami vs Dallas', '2026', 2), ('Miami vs Dallas', '2026', 0)], out
     assert [(g.home, i) for g, i, _ in airs] == [('Utah Jazz', 'E'), ('Dallas Mavericks', 'B')]
+    assert [(o[3], o[5]) for o in live([('K', now, 60, t, '', 1) for t in ('Live with Kelly and Mark', 'LIVE: SportsCenter', 'Live NHL Hockey')], [])[0]] == [('Live with Kelly and Mark', 1), ('SportsCenter', 2), ('NHL Hockey', 2)]
     many = [game(f'City{i} Home{i}', f'Town{i} Away{i}', now + 100 * i) for i in range(12)]
     late = [(f'c{i}', g.start + 120 - 30 * (i % 2), 120, f'Town{i} vs City{i}', '', 0) for i, g in enumerate(many)]
     assert clock(late, many) == 120 and clock(late[:5], many) is None
