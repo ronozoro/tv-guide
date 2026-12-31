@@ -8,11 +8,12 @@
   text(id, text)
   game(id, start, league, home, away, homeLogo, awayLogo)
   airs(game, chan, start)                      which programme shows it live
+  shown(game, name, sure)                      a channel that shows it. sure = 0: one of these does, nobody says yet which
   info(made, note)
 
 A source that fails, or suddenly has far less than last time, is taken from the last file.
 """
-import collections, datetime, gzip, html, json, re, sqlite3, sys, time, unicodedata, urllib.request
+import collections, datetime, gzip, html, json, random, re, sqlite3, sys, time, unicodedata, urllib.parse, urllib.request, zoneinfo
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
@@ -95,8 +96,16 @@ def bein(id):
 LEAGUES = [l.split(' ', 1) for l in '''football/nfl NFL;football/college-football College Football;basketball/nba NBA;basketball/mens-college-basketball College Basketball;hockey/nhl NHL;baseball/mlb MLB;basketball/wnba WNBA
 soccer/eng.1 Premier League;soccer/uefa.champions Champions League;soccer/esp.1 LaLiga;soccer/ita.1 Serie A;soccer/ger.1 Bundesliga;soccer/fra.1 Ligue 1;soccer/uefa.europa Europa League;soccer/uefa.europa.conf Conference League
 soccer/eng.fa FA Cup;soccer/eng.league_cup League Cup;soccer/eng.2 Championship;soccer/esp.copa_del_rey Copa del Rey;soccer/esp.super_cup Supercopa;soccer/ita.coppa_italia Coppa Italia;soccer/ksa.1 Saudi Pro League;soccer/usa.1 MLS
-soccer/caf.nations Africa Cup;soccer/caf.champions CAF Champions League;soccer/afc.champions AFC Champions League;soccer/fifa.world World Cup;soccer/fifa.worldq.caf World Cup Qualifying;soccer/uefa.nations Nations League;soccer/fifa.friendly Friendly
+soccer/caf.champions CAF Champions League;soccer/caf.confed CAF Confederation Cup;soccer/caf.nations Africa Cup;soccer/caf.nations_qual Africa Cup Qualifying;soccer/caf.championship African Nations Championship;soccer/caf.championship_qual African Nations Championship
+soccer/afc.asian.cup Asian Cup;soccer/ksa.kings.cup King's Cup;soccer/afc.champions AFC Champions League;soccer/fifa.world World Cup;soccer/fifa.worldq.caf World Cup Qualifying;soccer/uefa.nations Nations League;soccer/fifa.friendly Friendly
 soccer/por.1 Primeira Liga;soccer/ned.1 Eredivisie;soccer/tur.1 Süper Lig;soccer/mex.1 Liga MX'''.replace('\n', ';').split(';')]
+# Not in ESPN's lists. FilGoal has all of Egypt's football, in Cairo's time, and from the day before the channel as well.
+EGYPT = {'الدوري المصري': 'Egyptian League', 'كأس مصر': 'Egypt Cup', 'كأس عاصمة مصر': 'Egyptian League Cup', 'كأس السوبر المصري': 'Egyptian Super Cup', 'السوبر المصري': 'Egyptian Super Cup', 'دوري المحترفين المصري': 'Egyptian Second Division'}
+CLUBS = [c.split('=') for c in '''البنك الأهلي=National Bank;الأهلي=Al Ahly;الزمالك=Zamalek;بيراميدز=Pyramids;الاتحاد السكندري=Al Ittihad;المصري=Al Masry;الإسماعيلي=Ismaily;إنبي=ENPPI;بتروجت=Petrojet;سموحة=Smouha;مودرن=Modern Sport;وادي دجلة=Wadi Degla
+المقاولون=Al Mokawloon;غزل المحلة=Ghazl El Mahalla;زد=ZED;الجونة=El Gouna;سيراميكا=Ceramica Cleopatra;أسيوط=Asyut Petroleum;طلائع الجيش=Tala'ea El Gaish;أبو قير=Abou Qir;القناة=El Qanah;فاركو=Pharco;حرس الحدود=Haras El Hodood;كهرباء=Kahraba Ismailia'''.replace('\n', ';').split(';')]
+# who shows a league, the likely one first. These leagues are also looked up two weeks ahead
+RIGHTS = {l: ['ON Sport', 'ON Sport MAX', 'ON Sport PLUS'] for a, l in EGYPT.items() if 'المحترفين' not in a} | {n: [f'beIN Sports {i}' for i in range(1, 10)] for p, n in LEAGUES if '/caf.' in p}
+CAIRO, DB = zoneinfo.ZoneInfo('Africa/Cairo'), 'https://www.thesportsdb.com/api/v1/json/123/'
 
 def fold(s): return ' '.join(unicodedata.normalize('NFD', s).encode('ascii', 'ignore').decode().lower().replace('&', ' and ').split())
 def any_of(names): return re.compile(r'\b(?:' + '|'.join(sorted({re.escape(fold(n)) for n in names if len(n) > 3}, key=len, reverse=True)) + r')\b')
@@ -111,14 +120,15 @@ class Game:
         self.venue = fold((c.get('venue') or {}).get('fullName') or '-' * 9)
         self.name = f'{self.away} at {self.home}' if us else f'{self.home} vs {self.away}'
         self.teams = [[f'{league} {t.get(k)}' for k in ('displayName', 'name')] for t in (home, away)] if us else []
+        self.where = ''
     def on(self, text): return all(x.search(text) for x in self.either)
 
-def ask(url):
-    with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'tv-guide'}), timeout=30) as r: return json.loads(r.read())
+def ask(url, read=json.loads):
+    with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'tv-guide'}), timeout=30) as r: return read(r.read())
 
 def matches(now):
-    """Yesterday's to the ones in four days. A league that does not answer is left out."""
-    days = [(datetime.datetime.fromtimestamp(now * 60, datetime.timezone.utc) + datetime.timedelta(days=d)).strftime('%Y%m%d') for d in range(-2, 5)]
+    """Yesterday's to the ones in four days, or in two weeks. A league that does not answer is left out."""
+    days = [(datetime.datetime.fromtimestamp(now * 60, datetime.timezone.utc) + datetime.timedelta(days=d)).strftime('%Y%m%d') for d in range(-2, 15)]
     def day(job):
         (path, name), d = job
         url = f'https://site.api.espn.com/apis/site/v2/sports/{path}/scoreboard?dates={d}&limit=400' + ('&groups=50' if 'mens-college-basketball' in path else '&groups=80' if 'college-football' in path else '')
@@ -127,8 +137,40 @@ def matches(now):
             try: return [Game(name, not path.startswith('soccer'), e) for e in ask(url).get('events', []) if len(e['competitions'][0].get('competitors', [])) == 2]
             except Exception as e: err = e
         print(f'matches {name} {d}: {type(err).__name__} {err}'); return []
-    with ThreadPoolExecutor(8) as ex: all = [g for l in ex.map(day, [(l, d) for l in LEAGUES for d in days]) for g in l]
-    return sorted({(g.start, g.name): g for g in all}.values(), key=lambda g: (g.start, g.league))
+    with ThreadPoolExecutor(8) as ex: all = [g for l in ex.map(day, [(l, d) for l in LEAGUES for d in days[:None if l[1] in RIGHTS else 7]]) for g in l]
+    return sorted({(g.start, g.name): g for g in all + egypt(now)}.values(), key=lambda g: (g.start, g.league))
+
+def filgoal(page):
+    """The Egyptian matches on a day's page."""
+    out = []
+    for block in page.split('<div class="mc-block">')[1:]:
+        league = EGYPT.get(html.unescape(re.search(r'<h6[^>]*>\s*<span>(.*?)</span>', block, re.S)[1]).strip())
+        for m in block.split('<div class="cin_cntnr">')[1:] if league else ():
+            teams = [html.unescape(t).replace('\u0640', '').strip() for t in re.findall(r'<strong>(.*?)</strong>', m)]; logos = re.findall(r'src="//([^"]+/Team/[^"]+)"', m)
+            when, where = re.search(r'(\d\d-\d\d-\d{4} - \d\d:\d\d)', m), re.search(r'#fb_screen"></use></svg>(.*?)</span>', m, re.S)
+            if len(teams) != 2 or not when or 'أجل' in m: continue   # put off
+            start = datetime.datetime.strptime(when[1], '%d-%m-%Y - %H:%M').replace(tzinfo=CAIRO).astimezone(datetime.timezone.utc)
+            side = lambda i: {'homeAway': ('home', 'away')[i], 'team': {'displayName': next((e for a, e in CLUBS if f' {a} ' in f' {teams[i]} '), teams[i]), 'logo': 'https://' + logos[i] if len(logos) == 2 else ''}}
+            out.append(Game(league, False, {'date': start.strftime('%Y%m%d%H%M'), 'competitions': [{'competitors': [side(0), side(1)]}]})); out[-1].where = where and html.unescape(where[1]).strip()
+    return out
+
+def egypt(now):
+    out, today = [], datetime.datetime.fromtimestamp(now * 60, CAIRO).date()
+    for d in range(-1, 15):
+        try: out += filgoal(ask(f'https://www.filgoal.com/matches/?date={today + datetime.timedelta(days=d)}', bytes.decode)); time.sleep(1)
+        except Exception as e: print(f'matches Egypt {d}: {type(e).__name__} {e}')
+    return out
+
+def badges(games, known, most=20):
+    """Logos of African clubs that ESPN does not have. What the last file knew stays, and every day some more are asked for."""
+    lack = [(g, i, n) for g in games if g.league in RIGHTS for i, n in enumerate((g.home, g.away)) if not g.logos[i]]
+    ask_for = sorted({n for _, _, n in lack} - known.keys()); random.shuffle(ask_for)
+    for n in ask_for[:most]:
+        time.sleep(2.1)
+        try: known[n] = next((t['strBadge'] + '/tiny' for t in ask(f'{DB}searchteams.php?t={urllib.parse.quote(n)}')['teams'] or [] if t.get('strSport') == 'Soccer' and t.get('strBadge')), '')
+        except Exception as e: print(f'logo {n}: {type(e).__name__} {e}')
+    for g, i, n in lack: g.logos[i] = known.get(n, '')
+    print(f'{len(lack)} logos missing, {sum(not g.logos[i] for g, i, _ in lack)} still')
 
 def clock(shows, games):
     """By how many minutes a source is wrong: where most long programmes named after a match lie, seen from its kick-off."""
@@ -224,6 +266,12 @@ def last(path, now):
     d.close(); db.unlink()
     return out
 
+def logos(path):
+    if not path or not Path(path).exists(): return {}
+    db = Path(path + '.tmp'); db.write_bytes(gzip.decompress(Path(path).read_bytes())); d = sqlite3.connect(db)
+    out = {n: l for home, away, a, b in d.execute('SELECT home, away, homeLogo, awayLogo FROM game') for n, l in ((home, a), (away, b)) if l}
+    d.close(); db.unlink(); return out
+
 def write(path, parts, games, now):
     db = Path(path + '.tmp'); db.unlink(missing_ok=True); d = sqlite3.connect(db)
     d.executescript('''PRAGMA page_size = 4096; PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;
@@ -232,9 +280,11 @@ def write(path, parts, games, now):
         CREATE TABLE text(id INTEGER PRIMARY KEY, text TEXT);
         CREATE TABLE show(chan INTEGER, start INTEGER, len INTEGER, title INTEGER, about INTEGER, new INTEGER, PRIMARY KEY(chan, start)) WITHOUT ROWID;
         CREATE TABLE game(id INTEGER PRIMARY KEY, start INTEGER, league TEXT, home TEXT, away TEXT, homeLogo TEXT, awayLogo TEXT);
-        CREATE TABLE airs(game INTEGER, chan INTEGER, start INTEGER, PRIMARY KEY(game, chan)) WITHOUT ROWID;''')
+        CREATE TABLE airs(game INTEGER, chan INTEGER, start INTEGER, PRIMARY KEY(game, chan)) WITHOUT ROWID;
+        CREATE TABLE shown(game INTEGER, name TEXT, sure INTEGER);''')
     number = {(g.start, g.name): i for i, g in enumerate(games, 1)}
     d.executemany('INSERT INTO game VALUES(?, ?, ?, ?, ?, ?, ?)', ((number[g.start, g.name], g.start, g.league, g.home, g.away, *g.logos) for g in games))
+    d.executemany('INSERT INTO shown VALUES(?, ?, ?)', ((number[g.start, g.name], n, bool(g.where)) for g in games for n in ([g.where] if g.where else RIGHTS.get(g.league, ()))))
     texts, n = {}, 0
     def text(s): return texts.setdefault(s, len(texts) + 1) if s else None
     for name, land, chans, shows, airs, _ in parts:
@@ -262,7 +312,7 @@ def teams(games):
     return chans, shows
 
 def main(out, old='', cache=''):
-    now = int(time.time()) // 60; before = last(old, now); parts = []; games = matches(now)
+    now = int(time.time()) // 60; before = last(old, now); parts = []; games = matches(now); badges(games, logos(old))
     print(f'{len(games)} matches')
     with ProcessPoolExecutor(3) as ex:
         for name, land, chans, shows, airs, err in ex.map(source, [(*s, cache, now, games) for s in SOURCES]):
@@ -302,6 +352,11 @@ def check():
     many = [game(f'City{i} Home{i}', f'Town{i} Away{i}', now + 100 * i) for i in range(12)]
     late = [(f'c{i}', g.start + 120 - 30 * (i % 2), 120, f'Town{i} vs City{i}', '', 0) for i, g in enumerate(many)]
     assert clock(late, many) == 120 and clock(late[:5], many) is None
+    r = filgoal('''<div class="mc-block"> <h6 style="margin-bottom:0"><span>كأس مصر</span></h6> <div class="cin_cntnr"> <img src="//x.com/Photos/Team/Medium/2.png"> <strong>الزمالك</strong> <img src="//x.com/Photos/Team/Medium/150.png"> <strong>الشرقية إنبي</strong>
+        <span><svg><use xlink:href="#fb_screen"></use></svg>On Sport</span> <span> 31-07-2026 - 15:00 </span></div> <div class="cin_cntnr"><strong>البنك الأهلي</strong><strong>نادي جديد</strong> 31-12-2026 - 17:00</div></div>
+        <div class="mc-block"><h6><span>الدوري الإيطالي</span></h6><div class="cin_cntnr"><strong>a</strong><strong>b</strong> 31-12-2026 - 17:00</div></div>''')
+    assert [(g.start, g.name, g.where, g.logos) for g in r] == [(minutes('20260731120000'), 'Zamalek vs ENPPI', 'On Sport', ['https://x.com/Photos/Team/Medium/2.png', 'https://x.com/Photos/Team/Medium/150.png']), (minutes('20261231150000'), 'National Bank vs نادي جديد', None, ['', ''])]
+    badges(r, {'National Bank': 'known'}, 0); assert r[1].logos == ['known', '']
 
 if __name__ == '__main__':
     check()
