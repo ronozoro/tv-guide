@@ -108,7 +108,9 @@ RIGHTS = {l: ['ON Sport', 'ON Sport MAX', 'ON Sport PLUS'] for a, l in EGYPT.ite
 CAIRO, DB = zoneinfo.ZoneInfo('Africa/Cairo'), 'https://www.thesportsdb.com/api/v1/json/123/'
 
 def fold(s): return ' '.join(unicodedata.normalize('NFD', s).encode('ascii', 'ignore').decode().lower().replace('&', ' and ').split())
-def any_of(names): return re.compile(r'\b(?:' + '|'.join(sorted({re.escape(fold(n)) for n in names if len(n) > 3}, key=len, reverse=True)) + r')\b')
+def any_of(names):
+    """Finds these names in a text. Without one that is long enough, or in our letters, it finds nothing."""
+    return re.compile(r'\b(?:' + ('|'.join(sorted({re.escape(f) for f in map(fold, names) if len(f) > 3}, key=len, reverse=True)) or '(?!)') + r')\b')
 
 class Game:
     def __init__(self, league, us, e):
@@ -357,6 +359,7 @@ def check():
         <span><svg><use xlink:href="#fb_screen"></use></svg>On Sport</span> <span> 31-07-2026 - 15:00 </span></div> <div class="cin_cntnr"><strong>البنك الأهلي</strong><strong>نادي جديد</strong> 31-12-2026 - 17:00</div></div>
         <div class="mc-block"><h6><span>الدوري الإيطالي</span></h6><div class="cin_cntnr"><strong>a</strong><strong>b</strong> 31-12-2026 - 17:00</div></div>''')
     assert [(g.start, g.name, g.where, g.logos) for g in r] == [(minutes('20260731120000'), 'Zamalek vs ENPPI', 'On Sport', ['https://x.com/Photos/Team/Medium/2.png', 'https://x.com/Photos/Team/Medium/150.png']), (minutes('20261231150000'), 'National Bank vs نادي جديد', '', ['', ''])]
+    assert not r[0].on('zamalek vs pyramids') and r[0].on('zamalek vs enppi') and not r[1].on('national bank'), 'a name in other letters fits everywhere'
     assert teams(r)[1][-1] == ('ON SPORT', minutes('20260731120000') - 10, 135, 'Zamalek vs ENPPI', 'Egypt Cup', 2)
     badges(r, {'National Bank': 'known'}, 0); assert r[1].logos == ['known', '']
 
