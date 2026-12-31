@@ -151,7 +151,7 @@ def filgoal(page):
             if len(teams) != 2 or not when or 'أجل' in m: continue   # put off
             start = datetime.datetime.strptime(when[1], '%d-%m-%Y - %H:%M').replace(tzinfo=CAIRO).astimezone(datetime.timezone.utc)
             side = lambda i: {'homeAway': ('home', 'away')[i], 'team': {'displayName': next((e for a, e in CLUBS if f' {a} ' in f' {teams[i]} '), teams[i]), 'logo': 'https://' + logos[i] if len(logos) == 2 else ''}}
-            out.append(Game(league, False, {'date': start.strftime('%Y%m%d%H%M'), 'competitions': [{'competitors': [side(0), side(1)]}]})); out[-1].where = where and html.unescape(where[1]).strip()
+            out.append(Game(league, False, {'date': start.strftime('%Y%m%d%H%M'), 'competitions': [{'competitors': [side(0), side(1)]}]})); out[-1].where = html.unescape(where[1]).strip() if where else ''
     return out
 
 def egypt(now):
@@ -301,7 +301,7 @@ def write(path, parts, games, now):
     return n, size
 
 def teams(games):
-    """Channels of a team ("NBA Philadelphia 76ers") show its games, and "NBA Game 3" the third one of an American day."""
+    """Channels of a team ("NBA Philadelphia 76ers") show its games, "NBA Game 3" the third one of an American day, and the ON channels, whose guides only say "Football Match", what is really on."""
     chans, shows, day = {}, [], collections.Counter()
     long = {'NFL': 210, 'College Football': 210, 'MLB': 190}
     for g in games:
@@ -309,6 +309,7 @@ def teams(games):
         for t in g.teams: chans[t[0]] = list(dict.fromkeys(t))
         if g.league == 'NBA': d = (g.start - 10 * 60) // 1440; day[d] += 1; id = f'NBA Game {day[d]}'; chans[id] = [id]; ids.append(id)
         shows += [(id, g.start - 10, long.get(g.league, 160), g.name, g.league, 2) for id in ids]
+        if g.where.upper().startswith('ON SPORT'): id = g.where.upper(); chans[id] = [g.where]; shows.append((id, g.start - 10, 135, g.name, g.league, 2))
     return chans, shows
 
 def main(out, old='', cache=''):
@@ -355,7 +356,8 @@ def check():
     r = filgoal('''<div class="mc-block"> <h6 style="margin-bottom:0"><span>كأس مصر</span></h6> <div class="cin_cntnr"> <img src="//x.com/Photos/Team/Medium/2.png"> <strong>الزمالك</strong> <img src="//x.com/Photos/Team/Medium/150.png"> <strong>الشرقية إنبي</strong>
         <span><svg><use xlink:href="#fb_screen"></use></svg>On Sport</span> <span> 31-07-2026 - 15:00 </span></div> <div class="cin_cntnr"><strong>البنك الأهلي</strong><strong>نادي جديد</strong> 31-12-2026 - 17:00</div></div>
         <div class="mc-block"><h6><span>الدوري الإيطالي</span></h6><div class="cin_cntnr"><strong>a</strong><strong>b</strong> 31-12-2026 - 17:00</div></div>''')
-    assert [(g.start, g.name, g.where, g.logos) for g in r] == [(minutes('20260731120000'), 'Zamalek vs ENPPI', 'On Sport', ['https://x.com/Photos/Team/Medium/2.png', 'https://x.com/Photos/Team/Medium/150.png']), (minutes('20261231150000'), 'National Bank vs نادي جديد', None, ['', ''])]
+    assert [(g.start, g.name, g.where, g.logos) for g in r] == [(minutes('20260731120000'), 'Zamalek vs ENPPI', 'On Sport', ['https://x.com/Photos/Team/Medium/2.png', 'https://x.com/Photos/Team/Medium/150.png']), (minutes('20261231150000'), 'National Bank vs نادي جديد', '', ['', ''])]
+    assert teams(r)[1][-1] == ('ON SPORT', minutes('20260731120000') - 10, 135, 'Zamalek vs ENPPI', 'Egypt Cup', 2)
     badges(r, {'National Bank': 'known'}, 0); assert r[1].logos == ['known', '']
 
 if __name__ == '__main__':
